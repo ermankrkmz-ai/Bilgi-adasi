@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bilya Atölyesi</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#131b30;color:#f7edd9;font:17px system-ui}main{max-width:660px;margin:auto;padding:16px}header{display:flex;align-items:center;justify-content:space-between;gap:12px}h1{font-size:clamp(23px,5vw,34px)}button{font:inherit;font-weight:700;padding:11px 14px;border:0;border-radius:12px;background:#ffca75;color:#271c2a;cursor:pointer}button:focus-visible,canvas:focus-visible{outline:3px solid #8cebdc;outline-offset:3px}button[hidden]{display:none}canvas{width:100%;display:block;border:2px solid #446978;border-radius:20px;background:#173445;touch-action:none}nav{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}p{line-height:1.45}#status{min-height:2.8em;color:#b8e9e0}@media(max-height:670px){canvas{max-height:62vh}}
+</style>
+<main>
+<header><h1>Bilya Atölyesi</h1><strong id="score"></strong></header>
+<canvas id="board" width="480" height="480" tabindex="0" aria-label="Oyun alanı. Ok tuşlarıyla bilyayı sür."></canvas>
+<nav><button id="motion">Hareketi aç</button><button id="reset">Yeniden başlat</button><button id="next" hidden>Sonraki bölüm</button></nav>
+<p id="status" role="status">Bilyayı sürükleyerek yönlendir veya hareketi açıp ekranı eğ. Kutuları hızla çarparak kır.</p>
+</main>
+<script>
+'use strict';
+const board=document.getElementById('board'), ctx=board.getContext('2d');
+const score=document.getElementById('score'), status=document.getElementById('status');
+const motion=document.getElementById('motion'), next=document.getElementById('next');
+const stages=[
+ [[105,120],[240,80],[375,120],[145,260],[335,260]],
+ [[90,85],[390,85],[240,130],[140,215],[340,215],[240,295]],
+ [[90,85],[240,70],[390,85],[90,220],[240,205],[390,220],[145,315],[335,315]]
+];
+const radius=16, half=21, keys=new Set(), particles=[];
+let stage=0, boxes=[], ball={}, pointer=null, tilt={x:0,y:0}, neutral=null, shakePending=false, lastShake=0, last=0, finished=false;
+function reset(){
+  boxes=stages[stage].map(([x,y])=>({x,y,hit:false}));
+  ball={x:240,y:405,vx:0,vy:0};particles.length=0;finished=false;pointer=null;shakePending=false;
+  next.hidden=true;updateScore();
+  status.textContent='Ekranı eğ, oyun alanında sürükle veya ok tuşlarını kullan.';
+}
+function updateScore(){
+  score.textContent='Bölüm '+(stage+1)+' · '+boxes.filter(b=>!b.hit).length+' kutu';
+}
+function burst(x,y){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  for(let i=0;i<22;i++){
+    const angle=i*Math.PI/11, speed=80+Math.random()*240;
+    particles.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,life:.65,color:['#ffd277','#ff8977','#8cebdc','#f8eaff'][i%4]});
+  }
+}
+function input(event){
+  const rect=board.getBoundingClientRect();
+  return {x:(event.clientX-rect.left)*480/rect.width,y:(event.clientY-rect.top)*480/rect.height};
+}
+board.onpointerdown=e=>{board.focus();board.setPointerCapture(e.pointerId);pointer=input(e)};
+board.onpointermove=e=>{if(board.hasPointerCapture(e.pointerId))pointer=input(e)};
+board.onlostpointercapture=()=>{pointer=null};
+board.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();keys.add(e.key)}};
+board.onkeyup=e=>keys.delete(e.key);
+board.onblur=()=>keys.clear();
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+function orientation(e){
+  if(e.gamma===null||e.beta===null)return;
+  const rad=(screen.orientation?.angle ?? window.orientation ?? 0)*Math.PI/180;
+  const x=e.gamma*Math.cos(rad)+e.beta*Math.sin(rad), y=e.beta*Math.cos(rad)-e.gamma*Math.sin(rad);
+  neutral??={x,y};
+  tilt={x:clamp((x-neutral.x)/18,-1,1),y:clamp((y-neutral.y)/18,-1,1)};
+}
+function shake(e){
+  const a=e.acceleration;
+  if(!a||a.x===null||Math.hypot(a.x,a.y,a.z)<11||performance.now()-lastShake<500)return;
+  lastShake=performance.now();shakePending=true;
+}
+motion.onclick=async()=>{
+  if(!window.DeviceOrientationEvent){
+    status.textContent='Hareket sensörü kullanılamıyor. Sürükleyerek veya ok tuşlarıyla oyna.';
+    return;
+  }
+  try{
+    const orientationPermission=typeof DeviceOrientationEvent.requestPermission==='function'?DeviceOrientationEvent.requestPermission():Promise.resolve('granted');
+    const motionPermission=typeof window.DeviceMotionEvent?.requestPermission==='function'?DeviceMotionEvent.requestPermission():Promise.resolve('granted');
+    const [orientationAccess,motionAccess]=await Promise.all([orientationPermission,motionPermission]);
+    if(orientationAccess!=='granted')throw Error();
+    neutral=null;
+    window.addEventListener('deviceorientation',orientation);
+    if(motionAccess==='granted')window.addEventListener('devicemotion',shake);
+    motion.textContent='Eğimi sıfırla';
+    status.textContent='Ekranı rahat tuttuğun konumda bir an sabit tut, sonra hedefe doğru eğ.';
+    setTimeout(()=>{if(!neutral)status.textContent='Sensörden veri alınamadı. Oyun alanında sürükleyerek oynayabilirsin.'},2500);
+  }catch{
+    status.textContent='Hareket izni alınamadı. Sürükleyerek veya ok tuşlarıyla oyna.';
+  }
+};
+function simulate(dt){
+  if(finished)return;
+  const x=pointer?clamp((pointer.x-ball.x)/35,-1,1):tilt.x+Number(keys.has('ArrowRight'))-Number(keys.has('ArrowLeft'));
+  const y=pointer?clamp((pointer.y-ball.y)/35,-1,1):tilt.y+Number(keys.has('ArrowDown'))-Number(keys.has('ArrowUp'));
+  if(shakePending){
+    const speed=Math.hypot(ball.vx,ball.vy);
+    const angle=speed>20?Math.atan2(ball.vy,ball.vx):Math.hypot(x,y)>.1?Math.atan2(y,x):-Math.PI/2;
+    ball.vx+=Math.cos(angle)*330;ball.vy+=Math.sin(angle)*330;shakePending=false;
+  }
+  const drag=Math.exp(-2.0*dt);
+  ball.vx=clamp((ball.vx+x*1300*dt)*drag,-530,530);
+  ball.vy=clamp((ball.vy+y*1300*dt)*drag,-530,530);
+  ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
+  for(const [pos,vel] of [['x','vx'],['y','vy']]){
+    if(ball[pos]<radius||ball[pos]>480-radius){ball[pos]=clamp(ball[pos],radius,480-radius);ball[vel]*=-.62}
+  }
+  for(const box of boxes){
+    if(box.hit)continue;
+    const dx=ball.x-box.x,dy=ball.y-box.y;
+    const cx=dx-clamp(dx,-half,half),cy=dy-clamp(dy,-half,half);
+    if(cx*cx+cy*cy>=radius*radius)continue;
+    if(Math.hypot(ball.vx,ball.vy)>=115){
+      box.hit=true;burst(box.x,box.y);ball.vx*=.8;ball.vy*=.8;updateScore();
+      if(boxes.every(b=>b.hit)){
+        finished=true;next.hidden=stage===stages.length-1;
+        status.textContent=next.hidden?'🏆 Atölyedeki bütün kutuları kırdın!':'🎉 Tüm kutular kırıldı! Sonraki bölüm hazır.';
+      }else status.textContent='💥 Kutu kırıldı!';
+    }else if(Math.abs(dx)>Math.abs(dy)){ball.x=box.x+Math.sign(dx||1)*(half+radius);ball.vx*=-.45}
+    else{ball.y=box.y+Math.sign(dy||1)*(half+radius);ball.vy*=-.45}
+  }
+}
+function draw(now){
+  const dt=Math.min((now-last)/1000,.035);last=now;
+  simulate(dt/2);simulate(dt/2);
+  ctx.fillStyle='#173445';ctx.fillRect(0,0,480,480);
+  ctx.strokeStyle='#285366';ctx.lineWidth=1;
+  for(let x=24;x<480;x+=24){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,480);ctx.stroke();ctx.beginPath();ctx.moveTo(0,x);ctx.lineTo(480,x);ctx.stroke()}
+  for(const box of boxes){
+    if(box.hit)continue;
+    ctx.fillStyle='#7d513a';ctx.fillRect(box.x-half+4,box.y-half+5,42,42);
+    ctx.fillStyle='#faaf62';ctx.fillRect(box.x-half,box.y-half,42,42);
+    ctx.strokeStyle='#9a593e';ctx.lineWidth=3;ctx.strokeRect(box.x-half+4,box.y-half+4,34,34);
+    ctx.beginPath();ctx.moveTo(box.x-15,box.y+15);ctx.lineTo(box.x+15,box.y-15);ctx.stroke();
+  }
+  const shine=ctx.createRadialGradient(ball.x-5,ball.y-7,1,ball.x,ball.y,radius);
+  shine.addColorStop(0,'#effffb');shine.addColorStop(.38,'#8cebdc');shine.addColorStop(1,'#267d9b');
+  ctx.fillStyle=shine;ctx.beginPath();ctx.arc(ball.x,ball.y,radius,0,2*Math.PI);ctx.fill();
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];p.life-=dt;
+    if(p.life<=0){particles.splice(i,1);continue}
+    p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=380*dt;
+    ctx.globalAlpha=p.life/.65;ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,6,6);
+  }
+  ctx.globalAlpha=1;requestAnimationFrame(draw);
+}
+document.getElementById('reset').onclick=reset;
+next.onclick=()=>{stage++;reset()};
+reset();requestAnimationFrame(draw);
+</script>
+</html>
